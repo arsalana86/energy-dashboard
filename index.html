@@ -1,0 +1,343 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>STEO Market Insights Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://cdn.plot.ly/plotly-2.24.1.min.js"></script>
+    <style>
+        body { background-color: #f8f9fa; padding-bottom: 50px; }
+        .metric-card { background: white; border-radius: 8px; padding: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); text-align: center; }
+        .metric-value { font-size: 1.8rem; font-weight: bold; color: #0dcaf0; }
+        .metric-label { font-size: 0.9rem; color: #6c757d; text-transform: uppercase; letter-spacing: 0.5px; }
+        .chart-container { background: white; border-radius: 8px; padding: 20px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); margin-top: 20px; }
+        .text-green { color: #198754 !important; }
+        .text-red { color: #dc3545 !important; }
+    </style>
+</head>
+<body>
+
+<div class="container mt-4">
+    <div class="row mb-4 align-items-center">
+        <div class="col-md-8">
+            <h2>📊 STEO Dashboard</h2>
+            <p class="text-muted">Live Short-Term Energy Outlook data directly from the EIA API</p>
+        </div>
+        <div class="col-md-4 text-end">
+            <span id="loadingStatus" class="badge bg-warning text-dark">Fetching 5,000 records from EIA...</span>
+        </div>
+    </div>
+
+    <!-- Controls -->
+    <div class="card mb-4 shadow-sm border-info">
+        <div class="card-body row g-3">
+            <div class="col-md-6">
+                <label class="form-label fw-bold">Select STEO Series to Chart</label>
+                <!-- Search Box added here -->
+                <input type="text" id="seriesSearch" class="form-control form-control-sm mb-2" placeholder="Search for a dataset (e.g., Crude Oil, Gas)...">
+                <select id="seriesSelect" class="form-select border-info" size="5" style="overflow-y: auto;">
+                    <option>Loading available datasets...</option>
+                </select>
+            </div>
+            <div class="col-md-3">
+                <label class="form-label fw-bold">Start Year</label>
+                <input type="number" id="startYear" class="form-control" value="2024" min="1990" max="2027">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label fw-bold">End Year</label>
+                <input type="number" id="endYear" class="form-control" value="2027" min="1990" max="2027">
+            </div>
+            <div class="col-12 form-text mt-2">
+                <strong>Series ID:</strong> <span id="displaySeriesId">--</span> | 
+                <strong>Units:</strong> <span id="displayUnits">--</span>
+            </div>
+        </div>
+    </div>
+
+    <!-- Analytics Cards -->
+    <div class="row g-3 mb-4">
+        <div class="col-md-3">
+            <div class="metric-card">
+                <div class="metric-label">Latest Value (<span id="latestDate">--</span>)</div>
+                <div class="metric-value" id="latestPrice">--</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="metric-card">
+                <div class="metric-label">Year-over-Year</div>
+                <div class="metric-value" id="yoyChange">--</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="metric-card">
+                <div class="metric-label">Period High</div>
+                <div class="metric-value" id="periodHigh">--</div>
+            </div>
+        </div>
+        <div class="col-md-3">
+            <div class="metric-card">
+                <div class="metric-label">Period Low</div>
+                <div class="metric-value" id="periodLow">--</div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Chart -->
+    <div class="chart-container border-info border-top border-3">
+        <h5 id="chartTitle">Loading Chart...</h5>
+        <div id="plotlyChart" style="width: 100%; height: 400px;"></div>
+    </div>
+
+    <!-- Data Table & CSV Download -->
+    <div class="chart-container mt-4">
+        <div class="d-flex justify-content-between align-items-center mb-3">
+            <h5 class="mb-0">Raw Series Data (Filtered by Timeframe)</h5>
+            <button id="downloadBtn" class="btn btn-outline-primary btn-sm">📥 Download Current View to CSV</button>
+        </div>
+        <div class="table-responsive" style="max-height: 400px; overflow-y: auto;">
+            <table class="table table-striped table-hover">
+                <thead class="table-light">
+                    <tr>
+                        <th>Month</th>
+                        <th id="tableValueHeader">Value</th>
+                        <th>Units</th>
+                        <th>Series ID</th>
+                    </tr>
+                </thead>
+                <tbody id="dataTableBody">
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+<script>
+    const API_KEY = "QJMVPDmCvx0GvNQtHwSTGMlRrNcO8KvLYwoRx0D3";
+    const API_URL = `https://api.eia.gov/v2/steo/data/?api_key=${API_KEY}&frequency=monthly&data[0]=value&sort[0][column]=period&sort[0][direction]=desc&offset=0&length=5000`;
+
+    let rawData = [];
+    let groupedData = {};
+    let currentFilteredData = []; // Store currently viewed data for the CSV export
+
+    const seriesSelect = document.getElementById('seriesSelect');
+    const seriesSearch = document.getElementById('seriesSearch');
+    const startYearInput = document.getElementById('startYear');
+    const endYearInput = document.getElementById('endYear');
+    const loadingStatus = document.getElementById('loadingStatus');
+    const downloadBtn = document.getElementById('downloadBtn');
+
+    // Trigger updates when inputs change
+    seriesSelect.addEventListener('change', renderDashboard);
+    startYearInput.addEventListener('change', renderDashboard);
+    endYearInput.addEventListener('change', renderDashboard);
+    downloadBtn.addEventListener('click', downloadCSV);
+    
+    // Search filter logic
+    seriesSearch.addEventListener('input', function() {
+        const searchTerm = this.value.toLowerCase();
+        Array.from(seriesSelect.options).forEach(option => {
+            if (option.text.toLowerCase().includes(searchTerm)) {
+                option.style.display = ""; // Show
+            } else {
+                option.style.display = "none"; // Hide
+            }
+        });
+    });
+
+    async function fetchSTEOData() {
+        try {
+            const response = await fetch(API_URL);
+            const jsonData = await response.json();
+            
+            if (jsonData.response && jsonData.response.data) {
+                rawData = jsonData.response.data;
+                processAndGroupData();
+            } else {
+                alert("Data format from EIA was unexpected.");
+            }
+        } catch (error) {
+            console.error("Error fetching data:", error);
+            alert("Failed to load data from EIA API.");
+        } finally {
+            loadingStatus.classList.add('d-none');
+        }
+    }
+
+    function processAndGroupData() {
+        groupedData = {};
+        seriesSelect.innerHTML = ""; 
+
+        // Sort alphabetcially so the dropdown is easier to read
+        const sortedRawData = rawData.sort((a, b) => {
+            let descA = a.seriesDescription || a['series-description'] || a.seriesId || "";
+            let descB = b.seriesDescription || b['series-description'] || b.seriesId || "";
+            return descA.localeCompare(descB);
+        });
+
+        sortedRawData.forEach(row => {
+            row.value = parseFloat(row.value);
+            if (isNaN(row.value)) return;
+            
+            row.date = new Date(row.period + '-01T00:00:00');
+            
+            const desc = row.seriesDescription || row['series-description'] || row.seriesId || "Unknown Series";
+            const units = row.unit || row.units || "Value";
+            
+            if (!groupedData[desc]) {
+                groupedData[desc] = {
+                    id: row.seriesId,
+                    units: units,
+                    records: []
+                };
+                
+                const option = document.createElement('option');
+                option.value = desc;
+                option.text = desc;
+                seriesSelect.appendChild(option);
+            }
+            
+            groupedData[desc].records.push(row);
+        });
+
+        Object.values(groupedData).forEach(series => {
+            series.records.sort((a, b) => a.date - b.date);
+        });
+
+        if (seriesSelect.options.length > 0) {
+            seriesSelect.selectedIndex = 0; // Select first item automatically
+            renderDashboard();
+        } else {
+            alert("No valid numerical data found in the response.");
+        }
+    }
+
+    function renderDashboard() {
+        const selectedDesc = seriesSelect.value;
+        const seriesInfo = groupedData[selectedDesc];
+        
+        if (!seriesInfo || seriesInfo.records.length === 0) return;
+        
+        const startYear = parseInt(startYearInput.value);
+        const endYear = parseInt(endYearInput.value);
+
+        // Filter data by selected years and store it globally for the CSV downloader
+        currentFilteredData = seriesInfo.records.filter(item => {
+            const itemYear = item.date.getFullYear();
+            return itemYear >= startYear && itemYear <= endYear;
+        });
+
+        document.getElementById('displaySeriesId').innerText = seriesInfo.id;
+        document.getElementById('displayUnits').innerText = seriesInfo.units;
+        document.getElementById('chartTitle').innerText = selectedDesc;
+        document.getElementById('tableValueHeader').innerText = `Value (${seriesInfo.units})`;
+
+        if (currentFilteredData.length === 0) {
+            document.getElementById('latestDate').innerText = "--";
+            document.getElementById('latestPrice').innerText = "--";
+            document.getElementById('yoyChange').innerText = "--";
+            document.getElementById('periodHigh').innerText = "--";
+            document.getElementById('periodLow').innerText = "--";
+            Plotly.purge('plotlyChart');
+            document.getElementById('dataTableBody').innerHTML = '<tr><td colspan="4" class="text-center text-muted">No data found for this year range.</td></tr>';
+            return;
+        }
+
+        const latestRow = currentFilteredData[currentFilteredData.length - 1];
+        const values = currentFilteredData.map(d => d.value);
+        const maxPrice = Math.max(...values);
+        const minPrice = Math.min(...values);
+
+        const formatNum = (num) => num < 1000 ? num.toFixed(2) : Math.round(num).toLocaleString();
+
+        let yoyChange = 0;
+        let yoyText = "--";
+        if (currentFilteredData.length > 12) {
+            const yoyRow = currentFilteredData[currentFilteredData.length - 13];
+            if (yoyRow.value !== 0) {
+                yoyChange = ((latestRow.value - yoyRow.value) / yoyRow.value) * 100;
+                const sign = yoyChange > 0 ? "+" : "";
+                yoyText = `${sign}${yoyChange.toFixed(2)}%`;
+            }
+        }
+
+        document.getElementById('latestDate').innerText = latestRow.period;
+        document.getElementById('latestPrice').innerText = formatNum(latestRow.value);
+        
+        const yoyEl = document.getElementById('yoyChange');
+        yoyEl.innerText = yoyText;
+        yoyEl.className = `metric-value ${yoyChange > 0 ? 'text-green' : (yoyChange < 0 ? 'text-red' : '')}`;
+        
+        document.getElementById('periodHigh').innerText = formatNum(maxPrice);
+        document.getElementById('periodLow').innerText = formatNum(minPrice);
+
+        const trace = {
+            x: currentFilteredData.map(d => d.period),
+            y: currentFilteredData.map(d => d.value),
+            type: 'scatter',
+            mode: 'lines+markers',
+            line: {color: '#0dcaf0', width: 2},
+            marker: {size: 4},
+            name: seriesInfo.units
+        };
+
+        const layout = {
+            margin: { t: 10, r: 20, l: 50, b: 40 },
+            xaxis: { title: "", showgrid: false },
+            yaxis: { title: seriesInfo.units },
+            hovermode: "x unified"
+        };
+
+        Plotly.newPlot('plotlyChart', [trace], layout, {responsive: true});
+
+        const tbody = document.getElementById('dataTableBody');
+        tbody.innerHTML = ""; 
+        
+        // Populate table using ONLY the time-filtered data
+        for (let i = currentFilteredData.length - 1; i >= 0; i--) {
+            const row = currentFilteredData[i];
+            const tr = document.createElement('tr');
+            tr.innerHTML = `
+                <td>${row.period}</td>
+                <td class="fw-bold">${formatNum(row.value)}</td>
+                <td>${seriesInfo.units}</td>
+                <td><small class="text-muted">${seriesInfo.id}</small></td>
+            `;
+            tbody.appendChild(tr);
+        }
+    }
+
+    // Function to generate and download CSV
+    function downloadCSV() {
+        if (currentFilteredData.length === 0) {
+            alert("No data available to download.");
+            return;
+        }
+
+        const seriesInfo = groupedData[seriesSelect.value];
+        
+        // Define CSV headers
+        let csvContent = "Period,Value,Units,SeriesID\n";
+
+        // Add rows
+        currentFilteredData.forEach(row => {
+            csvContent += `${row.period},${row.value},${seriesInfo.units},${seriesInfo.id}\n`;
+        });
+
+        // Create Blob and trigger download
+        const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement("a");
+        link.setAttribute("href", url);
+        link.setAttribute("download", `STEO_Data_${seriesInfo.id}.csv`);
+        link.style.visibility = 'hidden';
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+    }
+
+    window.onload = fetchSTEOData;
+
+</script>
+</body>
+</html>
